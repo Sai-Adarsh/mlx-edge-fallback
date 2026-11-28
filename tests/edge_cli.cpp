@@ -414,6 +414,20 @@ void test_dense_checkpoint(const Cli& cli) {
             no_content.at("decode_tokens_per_second").is_null() && no_content.at("stop_decision_ms").is_null() &&
             no_content.at("stop_reason") == "stop_token", stopped.dump());
 
+    config["eos_token_id"] = Json::array({3, 2});
+    std::ofstream(config_path) << config.dump();
+    const auto array_stop = batch(cli.run(args, request), 1).front();
+    require(array_stop.at("ok") == true && array_stop.at("text") == "", array_stop.dump());
+
+    for (const auto& invalid_eos : std::vector<Json>{
+             4294967298ULL, 2.0, -1, 4, "2", nullptr, Json::array(), Json::array({2, -1}),
+             Json{{"id", 2}}}) {
+        config["eos_token_id"] = invalid_eos;
+        std::ofstream(config_path) << config.dump();
+        expect_error("eos_token_id must contain integer IDs in the model vocabulary");
+    }
+    config["eos_token_id"] = 2;
+
     config["model_type"] = "unknown";
     std::ofstream(config_path) << config.dump();
     expect_error("supported Qwen2 or Llama");
