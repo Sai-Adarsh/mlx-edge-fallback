@@ -92,6 +92,22 @@ struct Config {
     }
 };
 
+std::vector<int> checkpoint_stop_ids(const Json& eos, int vocabulary) {
+    constexpr auto invalid = "eos_token_id must contain integer IDs in the model vocabulary.";
+    if (!eos.is_number_integer() && (!eos.is_array() || eos.empty())) {
+        throw std::runtime_error(invalid);
+    }
+    std::vector<int> ids;
+    ids.reserve(eos.size());
+    for (const auto& token : eos) {
+        if (!token.is_number_integer()) throw std::runtime_error(invalid);
+        const auto id = token.get<std::uint64_t>();
+        if (id >= static_cast<std::uint64_t>(vocabulary)) throw std::runtime_error(invalid);
+        ids.push_back(static_cast<int>(id));
+    }
+    return ids;
+}
+
 std::size_t validate_prefix_capacity(const Config& config, std::size_t capacity) {
     constexpr std::size_t max_bytes = 256 * 1024 * 1024;
     // Reserve for the largest supported K/V element size, regardless of model weight packing.
@@ -289,23 +305,21 @@ struct LocalModel::Impl {
     Json config_json;
     Config config;
     const std::size_t prefix_capacity;
+    std::vector<int> stop_ids;
     Weights weights;
     std::optional<mx::array> periods;
     std::unique_ptr<tokenizers::Tokenizer> tokenizer;
-    std::vector<int> stop_ids;
     std::optional<Prefix> prefix;
 
     Impl(const std::filesystem::path& directory, std::size_t prefix_tokens)
         : config_json(Json::parse(read_file(directory / "config.json"))),
           config(config_json), prefix_capacity(validate_prefix_capacity(config, prefix_tokens)),
+          stop_ids(checkpoint_stop_ids(config_json.at("eos_token_id"), config.vocabulary)),
           weights(load_weights(directory)),
           periods(rope_periods(config_json, config.hidden / config.heads, config.rope_base)),
           tokenizer(tokenizers::Tokenizer::FromBlobJSON(read_file(directory / "tokenizer.json"))) {
         if (!tokenizer) {
             throw std::runtime_error("Cannot load the model tokenizer.");
-        }
-        for (const auto& token : config_json.at("eos_token_id")) {
-            stop_ids.push_back(token.get<int>());
         }
         for (const auto* special : {"<|endoftext|>", "<|im_start|>", "<|start_header_id|>"}) {
             const int id = tokenizer->TokenToId(special);
