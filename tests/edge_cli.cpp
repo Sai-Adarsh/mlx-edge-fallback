@@ -402,7 +402,8 @@ void test_dense_checkpoint(const Cli& cli) {
 
     const auto expect_error = [&](std::string_view error) {
         const auto row = batch(cli.run(args, request), 1).front();
-        require(row.at("ok") == false && row.at("error").get<std::string>().find(error) != std::string::npos, row.dump());
+        require(row.at("ok") == false && row.at("error").get<std::string>().find(error) != std::string::npos,
+                "expected " + std::string(error) + ": " + row.dump());
     };
     auto config = Json::parse(read(config_path));
     config["eos_token_id"] = 2;
@@ -445,9 +446,11 @@ void test_dense_checkpoint(const Cli& cli) {
     expect_error("Invalid Llama RoPE scaling");
     config.erase("rope_scaling");
     config["vocab_size"] = 1;
+    config["eos_token_id"] = 0;
     std::ofstream(config_path) << config.dump();
     expect_error("Tokenizer and model vocabulary differ");
     config["vocab_size"] = 4;
+    config["eos_token_id"] = 2;
     std::ofstream(config_path) << config.dump();
 
     const auto other_shard = model / "model-duplicate.safetensors";
