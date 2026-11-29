@@ -406,10 +406,11 @@ void test_dense_checkpoint(const Cli& cli) {
                 "expected " + std::string(error) + ": " + row.dump());
     };
     auto config = Json::parse(read(config_path));
-    for (const auto& [field, value] : Json{
-             {"hidden_size", 4294967304ULL}, {"num_attention_heads", 2.5},
-             {"num_key_value_heads", -1}, {"head_dim", 4.5},
-             {"rms_norm_eps", -1e-5}, {"rope_theta", 1e100}}.items()) {
+    const Json invalid_settings{
+        {"hidden_size", 4294967304ULL}, {"num_attention_heads", 2.5},
+        {"num_key_value_heads", -1}, {"head_dim", 4.5},
+        {"rms_norm_eps", -1e-5}, {"rope_theta", 1e100}};
+    for (const auto& [field, value] : invalid_settings.items()) {
         auto invalid = config;
         invalid[field] = value;
         std::ofstream(config_path) << invalid.dump();
