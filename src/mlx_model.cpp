@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -51,6 +52,29 @@ Weights load_weights(const std::filesystem::path& directory) {
     return weights;
 }
 
+int positive_config_integer(const Json& config, const char* field) {
+    const auto& value = config.at(field);
+    if (value.is_number_integer()) {
+        const auto number = value.get<std::uint64_t>();
+        if (number != 0 && number <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            return static_cast<int>(number);
+        }
+    }
+    throw std::runtime_error(std::string(field) + " must be a positive integer in range.");
+}
+
+float positive_config_float(const Json& config, const char* field) {
+    const auto& value = config.at(field);
+    if (value.is_number()) {
+        const auto number = value.get<double>();
+        if (number > 0.0 && number <= std::numeric_limits<float>::max()) {
+            const auto rounded = static_cast<float>(number);
+            if (rounded > 0.0F) return rounded;
+        }
+    }
+    throw std::runtime_error(std::string(field) + " must be a positive finite float in range.");
+}
+
 struct Config {
     int hidden;
     int heads;
@@ -65,26 +89,25 @@ struct Config {
     std::optional<int> bits;
 
     explicit Config(const Json& config)
-        : hidden(config.at("hidden_size")),
-          heads(config.at("num_attention_heads")),
-          kv_heads(config.at("num_key_value_heads")),
-          layers(config.at("num_hidden_layers")),
-          vocabulary(config.at("vocab_size")),
-          max_context(config.at("max_position_embeddings")),
-          epsilon(config.at("rms_norm_eps")),
-          rope_base(config.at("rope_theta")),
+        : hidden(positive_config_integer(config, "hidden_size")),
+          heads(positive_config_integer(config, "num_attention_heads")),
+          kv_heads(positive_config_integer(config, "num_key_value_heads")),
+          layers(positive_config_integer(config, "num_hidden_layers")),
+          vocabulary(positive_config_integer(config, "vocab_size")),
+          max_context(positive_config_integer(config, "max_position_embeddings")),
+          epsilon(positive_config_float(config, "rms_norm_eps")),
+          rope_base(positive_config_float(config, "rope_theta")),
           tied_embedding(config.value("tie_word_embeddings", false)) {
         if ((config.at("model_type") != "qwen2" && config.at("model_type") != "llama")
             || config.value("use_sliding_window", false)
-            || hidden <= 0 || heads <= 0 || kv_heads <= 0 || layers <= 0 || vocabulary <= 0 || max_context <= 0
             || hidden % heads != 0 || heads % kv_heads != 0 || (hidden / heads) % 2 != 0
-            || config.value("head_dim", hidden / heads) != hidden / heads) {
+            || (config.contains("head_dim") && positive_config_integer(config, "head_dim") != hidden / heads)) {
             throw std::runtime_error("Expected a supported Qwen2 or Llama checkpoint with full attention.");
         }
         if (config.contains("quantization") && !config["quantization"].is_null()) {
             const auto& quantization = config.at("quantization");
-            group_size = quantization.at("group_size").get<int>();
-            bits = quantization.at("bits").get<int>();
+            group_size = positive_config_integer(quantization, "group_size");
+            bits = positive_config_integer(quantization, "bits");
             if (quantization.value("mode", std::string("affine")) != "affine" || *bits != 4) {
                 throw std::runtime_error("This backend supports dense weights and MLX affine 4-bit weights.");
             }

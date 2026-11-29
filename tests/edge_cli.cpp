@@ -406,6 +406,23 @@ void test_dense_checkpoint(const Cli& cli) {
                 "expected " + std::string(error) + ": " + row.dump());
     };
     auto config = Json::parse(read(config_path));
+    const Json invalid_settings{
+        {"hidden_size", 4294967304ULL}, {"num_attention_heads", 2.5},
+        {"num_key_value_heads", -1}, {"head_dim", 4.5},
+        {"rms_norm_eps", -1e-5}, {"rope_theta", 1e100}};
+    for (const auto& [field, value] : invalid_settings.items()) {
+        auto invalid = config;
+        invalid[field] = value;
+        std::ofstream(config_path) << invalid.dump();
+        expect_error(field);
+    }
+    auto invalid_quantization = config;
+    invalid_quantization["quantization"] = {{"bits", 4}, {"group_size", 0}};
+    std::ofstream(config_path) << invalid_quantization.dump();
+    expect_error("group_size");
+    invalid_quantization["quantization"] = {{"bits", 4294967300ULL}, {"group_size", 64}};
+    std::ofstream(config_path) << invalid_quantization.dump();
+    expect_error("bits");
     config["eos_token_id"] = 2;
     std::ofstream(config_path) << config.dump();
     const auto stopped = batch(cli.run(args, request), 1).front();
