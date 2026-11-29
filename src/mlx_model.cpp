@@ -164,25 +164,31 @@ std::optional<mx::array> rope_periods(const Json& config, int head_size, float b
     if (scaling.at("rope_type") != "llama3") {
         throw std::runtime_error("Unsupported RoPE scaling configuration.");
     }
-    const float factor = scaling.at("factor");
-    const float high = scaling.at("high_freq_factor");
-    const float low = scaling.at("low_freq_factor");
-    const float context = scaling.at("original_max_position_embeddings");
-    if (!(factor >= 1 && high > low && low > 0 && context > 0)) {
+    const double factor = positive_config_float(scaling, "factor");
+    const double high = positive_config_float(scaling, "high_freq_factor");
+    const double low = positive_config_float(scaling, "low_freq_factor");
+    const double context = positive_config_integer(scaling, "original_max_position_embeddings");
+    if (factor < 1 || high <= low) {
         throw std::runtime_error("Invalid Llama RoPE scaling configuration.");
     }
     std::vector<float> periods;
     for (int i = 0; i < head_size; i += 2) {
-        const float period = std::pow(base, static_cast<float>(i) / head_size);
-        const float wavelength = 2 * std::numbers::pi_v<float> * period;
+        // Intermediate wavelengths can exceed the float range even when their
+        // final periods are valid for MLX.
+        const double period = std::pow(static_cast<double>(base), static_cast<double>(i) / head_size);
+        const double wavelength = 2 * std::numbers::pi * period;
+        double scaled_period = period;
         if (wavelength > context / low) {
-            periods.push_back(period * factor);
+            scaled_period *= factor;
         } else if (wavelength >= context / high) {
-            const float smooth = (context / wavelength - low) / (high - low);
-            periods.push_back(period / ((1 - smooth) / factor + smooth));
-        } else {
-            periods.push_back(period);
+            const double smooth = (context / wavelength - low) / (high - low);
+            scaled_period /= (1 - smooth) / factor + smooth;
         }
+        if (!(scaled_period >= std::numeric_limits<float>::denorm_min()
+              && scaled_period <= std::numeric_limits<float>::max())) {
+            throw std::runtime_error("Llama RoPE scaling produced an unrepresentable rotary period.");
+        }
+        periods.push_back(static_cast<float>(scaled_period));
     }
     return mx::array(periods.begin(), {head_size / 2});
 }

@@ -15,6 +15,7 @@ The fixture injects HTTP 503 and returns labeled text when no model directory is
 Install the MLX C++ library with Metal and safetensors support. The prebuilt MLX Metal package includes the library and CMake configuration. Clone tokenizers-cpp recursively and put Cargo on your PATH before building. [MLX installation](https://ml-explore.github.io/mlx/build/html/install.html) · [tokenizers-cpp](https://github.com/mlc-ai/tokenizers-cpp)
 
 The model directory needs `config.json`, `tokenizer.json`, and all `model*.safetensors` shards. [Llama-3.2-3B-Instruct-4bit](https://huggingface.co/mlx-community/Llama-3.2-3B-Instruct-4bit) · [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
+Llama 3 rotary scaling requires a positive integer original context length and periods representable in the backend's float format.
 
 ```sh
 cmake -S . -B build-mlx -DCMAKE_BUILD_TYPE=Release \

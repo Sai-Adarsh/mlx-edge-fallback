@@ -460,9 +460,13 @@ void test_dense_checkpoint(const Cli& cli) {
     config["rope_scaling"] = {{"rope_type", "llama3"}, {"factor", 0}, {"low_freq_factor", 1},
                               {"high_freq_factor", 4}, {"original_max_position_embeddings", 16}};
     std::ofstream(config_path) << config.dump();
-    expect_error("Invalid Llama RoPE scaling");
+    expect_error("factor");
     auto& scaling = config.at("rope_scaling");
     scaling["factor"] = 8;
+    scaling["high_freq_factor"] = 1;
+    std::ofstream(config_path) << config.dump();
+    expect_error("Invalid Llama RoPE scaling");
+    scaling["high_freq_factor"] = 4;
     std::ofstream(config_path) << config.dump();
     require(batch(cli.run(args, request), 1).front().at("ok") == true,
             "valid Llama RoPE scaling was rejected");
