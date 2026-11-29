@@ -461,6 +461,21 @@ void test_dense_checkpoint(const Cli& cli) {
                               {"high_freq_factor", 4}, {"original_max_position_embeddings", 16}};
     std::ofstream(config_path) << config.dump();
     expect_error("Invalid Llama RoPE scaling");
+    auto& scaling = config.at("rope_scaling");
+    scaling["factor"] = 8;
+    std::ofstream(config_path) << config.dump();
+    require(batch(cli.run(args, request), 1).front().at("ok") == true,
+            "valid Llama RoPE scaling was rejected");
+    scaling["original_max_position_embeddings"] = 16.5;
+    std::ofstream(config_path) << config.dump();
+    expect_error("original_max_position_embeddings");
+    scaling["original_max_position_embeddings"] = 16;
+    scaling["factor"] = 1e100;
+    std::ofstream(config_path) << config.dump();
+    expect_error("factor");
+    scaling["factor"] = 1e38;
+    std::ofstream(config_path) << config.dump();
+    expect_error("unrepresentable rotary period");
     config.erase("rope_scaling");
     config["vocab_size"] = 1;
     config["eos_token_id"] = 0;
