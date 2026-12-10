@@ -6,7 +6,7 @@ Run commands from the repository root.
 
 ## Run with a fixture
 
-Run the [quick start](../README.md#run-with-a-fixture).
+Run the [HTTP 503 fixture](../README.md#how-to-run).
 
 The fixture injects HTTP 503 and returns labeled text when no model directory is supplied. It requires CMake 3.27+, C++20, and libcurl. CMake fetches the JSON dependency if needed.
 
@@ -44,7 +44,9 @@ printf '%s\n' '{"prompt":"What is 2 + 2? Answer with a number only.","max_tokens
 
 ### Weight reuse and timing
 
-The first local request loads the tokenizer and materializes the weights. Each request has its own KV cache, so one prompt never becomes part of the next request's context. The same batch interface can call the cloud first by omitting `--offline`. Local replies report whether the weights were reused, initial load time, prefill time, total local generation time, and token counts. Prefill time includes tokenization and the first decoding decision. Total generation time excludes weight loading and the cloud request.
+The first local request loads the tokenizer and materializes the weights. Later requests keep those weights resident and start with separate decode state. With [prefix reuse](#reuse-the-start-of-a-prompt) enabled, a request can reuse KV arrays for a matching prefix. Omit `--offline` to try the cloud first in batch mode.
+
+Local replies report weight reuse, initial load time, prefill time, total local generation time, and token counts. Prefill time includes tokenization and the first decoding decision. Total generation time excludes weight loading and the cloud request.
 
 In a loopback HTTP 503 run on Apple Silicon, the first request returned `4` after loading the model in about 1,085 ms. An invalid input line produced an error. The next request returned `6` using the resident weights and reported zero load time.
 
