@@ -1,20 +1,20 @@
 # MLX edge fallback reference
 
-This C++ client switches from a cloud chat endpoint to a 3B model on Apple Silicon when the endpoint returns HTTP 503. The MLX Metal backend runs attention and RMSNorm with a KV cache per layer. It loads Llama 3.2 Instruct and Qwen2.5 Instruct from safetensors weights in dense or MLX affine 4-bit format.
+This C++ client switches from a cloud chat endpoint to a 3B model on Apple Silicon when the endpoint returns HTTP 503. The MLX Metal backend runs attention and RMSNorm with a KV cache per layer. It loads Llama 3.2 Instruct and Qwen2.5 Instruct from safetensors. The weights can be dense or use MLX affine quantization at 4 bits.
 
 Run commands from the repository root.
 
 ## Run with a fixture
 
-Run the [quick start](../README.md#run-with-a-fixture).
+Run the [HTTP 503 fixture](../README.md#how-to-run).
 
 The fixture injects HTTP 503 and returns labeled text when no model directory is supplied. It requires CMake 3.27+, C++20, and libcurl. CMake fetches the JSON dependency if needed.
 
 ## Run a local 3B model
 
-Install the MLX C++ library with Metal and safetensors support. The prebuilt MLX Metal package includes the library and CMake configuration. Clone tokenizers-cpp recursively and put Cargo on your PATH before building. [MLX installation](https://ml-explore.github.io/mlx/build/html/install.html) · [tokenizers-cpp](https://github.com/mlc-ai/tokenizers-cpp)
+Install the MLX C++ library with Metal and safetensors support. The prebuilt MLX Metal package includes the library and CMake configuration. Clone the tokenizer library recursively and put Cargo on your PATH before building. [MLX installation](https://ml-explore.github.io/mlx/build/html/install.html) · [C++ tokenizer library](https://github.com/mlc-ai/tokenizers-cpp)
 
-The model directory needs `config.json`, `tokenizer.json`, and all `model*.safetensors` shards. [Llama-3.2-3B-Instruct-4bit](https://huggingface.co/mlx-community/Llama-3.2-3B-Instruct-4bit) · [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
+The model directory needs `config.json`, `tokenizer.json`, and all `model*.safetensors` shards. [Llama 3.2 3B Instruct at 4 bits](https://huggingface.co/mlx-community/Llama-3.2-3B-Instruct-4bit) · [Qwen2.5 3B Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
 Llama 3 rotary scaling requires a positive integer original context length and periods representable in the backend's float format.
 
 ```sh
@@ -26,15 +26,17 @@ cmake --build build-mlx
   --prompt 'Explain KV caching in one sentence.' --max-tokens 48
 ```
 
-### Cloud-first requests
+<a name="cloud-first-requests"></a>
+
+### Try the cloud first
 
 Set `CLOUD_BASE_URL` to the base URL ending in `/v1`, `CLOUD_MODEL` to the served model ID, and `CLOUD_API_KEY` if required. Run the same command without `--offline`. To inject a 503 and run the local model without a cloud call, use `--demo --model DIR`. The JSON response identifies the source of the generated text.
 
-In a local run on Apple Silicon with MLX 0.32.5, the loopback server returned HTTP 503. The 4-bit Llama 3.2 3B checkpoint then generated `4` for a short arithmetic prompt on Metal.
+In a local run on Apple Silicon with MLX 0.32.5, the loopback server returned HTTP 503. The Llama 3.2 3B checkpoint at 4 bits then generated `4` for a short arithmetic prompt on Metal.
 
 ## Keep the local model warm
 
-Pass `--batch` to read independent JSON requests from stdin and write one JSON reply per line. An optional `max_tokens` overrides the CLI default. A malformed line returns a per-line error and the next request can still run. The process limits input records to 64 KiB and handles them sequentially.
+Pass `--batch` to read independent JSON requests from stdin and write one JSON reply per line. An optional `max_tokens` overrides the CLI default. A malformed line returns an error for that record. The next request can still run. The process limits input records to 64 KiB and handles them sequentially.
 
 ```sh
 printf '%s\n' '{"prompt":"What is 2 + 2? Answer with a number only.","max_tokens":5}' \
@@ -44,7 +46,9 @@ printf '%s\n' '{"prompt":"What is 2 + 2? Answer with a number only.","max_tokens
 
 ### Weight reuse and timing
 
-The first local request loads the tokenizer and materializes the weights. Each request has its own KV cache, so one prompt never becomes part of the next request's context. The same batch interface can call the cloud first by omitting `--offline`. Local replies report whether the weights were reused, initial load time, prefill time, total local generation time, and token counts. Prefill time includes tokenization and the first decoding decision. Total generation time excludes weight loading and the cloud request.
+The first local request loads the tokenizer and materializes the weights. Later requests keep those weights resident and start with separate decode state. With [prefix reuse](#reuse-the-start-of-a-prompt) enabled, a request can reuse KV arrays for a matching prefix. Omit `--offline` to try the cloud first in batch mode.
+
+Local replies report weight reuse, initial load time, prefill time, total local generation time, and token counts. Prefill time includes tokenization and the first decoding decision. Total generation time excludes weight loading and the cloud request.
 
 In a loopback HTTP 503 run on Apple Silicon, the first request returned `4` after loading the model in about 1,085 ms. An invalid input line produced an error. The next request returned `6` using the resident weights and reported zero load time.
 
@@ -52,7 +56,7 @@ In a loopback HTTP 503 run on Apple Silicon, the first request returned `4` afte
 
 ## Back off during a cloud outage
 
-Run cloud-first batch mode with a local model and a cooldown.
+In batch mode, try the cloud first and set a cooldown for local inference.
 
 ```sh
 ./build-mlx/edge_fallback --batch --model /path/to/checkpoint \
@@ -77,7 +81,7 @@ visible as errors. The default cloud request deadline is 90 seconds.
 
 Use `--prefix-cache-tokens N` with `--batch --model DIR` when requests
 share the same opening context. The batch retains one prefix of exactly N
-token IDs after chat formatting. A hit restores its per-layer K/V arrays and
+token IDs after chat formatting. A hit restores its K/V arrays for each layer and
 runs prefill on the remaining suffix at the original positions. A different
 leading sequence evicts the old entry. Prompts with no suffix use ordinary
 prefill and leave the current entry intact. Each generation gets its own
@@ -92,7 +96,9 @@ weights, and allocator overhead also use memory. Local replies report
 `reused_prefix_tokens`, `retained_prefix_tokens`, and `retained_prefix_bytes`.
 Pass `--trace-token-ids` to include the generated IDs for parity checks.
 
-### One-token A/B benchmark
+<a name="one-token-ab-benchmark"></a>
+
+### A/B benchmark for one token
 
 ```sh
 sh bench/prefix_ab.sh ./build-mlx/edge_fallback /path/to/checkpoint 1024 6 > paired.csv
@@ -104,11 +110,11 @@ generated IDs and cache outcomes before emitting CSV.
 
 ### Measured on Apple Metal
 
-The release build ran Llama 3.2 3B Instruct 4-bit on an Apple M3 Pro with
+The release build ran Llama 3.2 3B Instruct at 4 bits on an Apple M3 Pro with
 MLX 0.32.5. Six alternating process pairs each sent eight requests. The
 handbook requests had 1,355 prompt tokens and the short request had 24.
 All 48 pairs returned the same greedy token IDs and each response generated
-one token. The retained 1,024-token prefix used 112 MiB of K/V payload.
+one token. The retained prefix of 1,024 tokens used 112 MiB of K/V payload.
 
 | Case | Pairs | Median prefill without reuse | Median prefill with cache enabled |
 |---|---:|---:|---:|
@@ -117,23 +123,25 @@ one token. The retained 1,024-token prefix used 112 MiB of K/V payload.
 | Short prompt uses ordinary prefill | 6 | 72.4 ms | 58.5 ms |
 
 The median of the paired hit speed ratios was 3.85×. Hit p90 was 2,075.2 ms
-without reuse and 526.7 ms with reuse, using nearest-rank percentiles. Prefill
+without reuse and 526.7 ms with reuse, using the nearest rank method. Prefill
 time includes tokenization and the first greedy decision. Model loading is
 separate. The six cold warmup rows are outside the table. The short case
-runs the same code in both configurations and shows run-to-run variation.
-These results describe prefill and one-token responses for this workload.
+runs the same code in both configurations and shows variation across runs.
+These results describe prefill and responses of one token for this workload.
 [Raw timing pairs](../evidence/llama-3b-prefix-ab.csv) · [Build and checkpoint fingerprints](../evidence/llama-3b-prefix-ab-environment.txt)
 
-## Measure first-token and decode timing
+<a name="measure-first-token-and-decode-timing"></a>
 
-Read these fields in `local_metrics` on each local result.
+## Measure time to first token and decode rate
+
+Read these fields in `local_metrics` on each local result. Content tokens are the generated IDs returned before any stop token.
 
 | Field | Measurement |
 |---|---|
-| `ttft_ms` | Local generation start through the first synchronized non-stop token ID. Includes tokenization and prefill. Null when the first decision is a stop ID. |
-| `decode_ms` | First through last non-stop token decision. Null for fewer than two generated IDs. |
+| `ttft_ms` | Local generation start through the first synchronized content token ID. Includes tokenization and prefill. Null when the first decision is a stop ID. |
+| `decode_ms` | First through last content token decision. Null for fewer than two generated IDs. |
 | `decode_tokens_per_second` | Generated IDs after the first, divided by decode time. Null when there is no positive decode interval. |
-| `stop_decision_ms` | Time from the last non-stop token through the extra stop-token decision, when both exist. |
+| `stop_decision_ms` | Time from the last content token through the extra decision to stop, when both exist. |
 | `stop_reason` | `stop_token` for a model stop ID or `token_limit` for the requested output cap. |
 
 The batch CLI writes the JSON line after generation finishes. The timings are
@@ -141,32 +149,34 @@ local to the model and exclude cloud calls, initial model load and response
 delivery. `generation_ms` still covers detokenization and final local
 bookkeeping. `prefill_ms` also includes the first decision when it is a stop ID.
 
-### Multi-token A/B benchmark
+<a name="multi-token-ab-benchmark"></a>
+
+### A/B benchmark for longer outputs
 
 ```sh
 sh bench/long_decode_ab.sh ./build-mlx/edge_fallback /path/to/checkpoint 1024 4 > long-decode.csv
 ```
 
-Each process first seeds the 1,024-token prefix with a short decode. It then
+Each process first seeds a prefix of 1,024 tokens with a short decode. It then
 generates 48 tokens for each of two longer prompts. The runner alternates
-process and prompt-length order independently, compares all output IDs between cache-off
-and cache-on runs, and checks the decode arithmetic before emitting CSV.
+process order and prompt length order independently, compares all output IDs with the cache
+disabled and enabled, and checks the decode arithmetic before emitting CSV.
 
 ### Long prompts on Apple Metal
 
-Four release process pairs on an Apple M3 Pro ran 4-bit Llama 3.2 3B
+Four release process pairs on an Apple M3 Pro ran Llama 3.2 3B at 4 bits
 with MLX 0.32.5. Each process seeded the model and then ran both long
 shapes. All eight measured pairs produced identical text and generated
-token IDs between cache-off and cache-on, with 48 tokens per response.
-The table excludes the four seed rows. Both long shapes were first use
-within each model-resident process.
+token IDs with the cache disabled and enabled, with 48 tokens per response.
+The table excludes the four seed rows. Each process already held the model
+in memory and ran each long shape for the first time.
 
 | Prompt tokens | TTFT off → on, median | Decode off, median (range) | Decode on, median (range) |
 |---:|---:|---:|---:|
-| 2,700 | 3,737 → 2,265 ms | 14.70 tok/s (3.74–29.97) | 11.09 tok/s (4.53–28.45) |
-| 4,620 | 6,476 → 4,822 ms | 9.93 tok/s (4.10–16.33) | 10.43 tok/s (1.32–17.81) |
+| 2,700 | 3,737 → 2,265 ms | 14.70 tok/s (3.74 to 29.97) | 11.09 tok/s (4.53 to 28.45) |
+| 4,620 | 6,476 → 4,822 ms | 9.93 tok/s (4.10 to 16.33) | 10.43 tok/s (1.32 to 17.81) |
 
-Each decode rate uses 47 post-first-token intervals. Cache hits were
+Each decode rate uses the 47 intervals after the first token. Cache hits were
 faster to the first token in every measured pair. Decode rates varied
 widely across processes, and the medians moved in different directions.
 [Raw timing pairs](../evidence/llama-3b-long-decode.csv) · [Environment and checksums](../evidence/llama-3b-long-decode-environment.txt)
@@ -175,10 +185,10 @@ widely across processes, and the medians moved in different directions.
 
 #### Request order in the saved runs
 
-The saved 2,700-token pairs show a large request-order effect. With the
-2,700-token prompt first, both modes decoded at 15.91–29.97 tok/s. With it
-after the 4,620-token prompt, both modes fell to 3.74–9.15 tok/s. Three of
-four paired rate ratios also favored cache-off. The run does not isolate
+Request order changed the results for the saved pairs with 2,700 prompt tokens.
+When that prompt ran first, both modes decoded at 15.91 to 29.97 tok/s. When it
+followed the prompt of 4,620 tokens, both modes fell to 3.74 to 9.15 tok/s. Three of
+four paired rate ratios also favored leaving the cache disabled. The run does not isolate
 the effect of the retained prefix from process state.
 
 #### Reservation and Metal probe
@@ -188,14 +198,14 @@ decode step. Decode now reserves up to 64 positions at a time within the
 request's budget, updates the new slice, and passes only live positions
 to attention. The saved prefix stays separate from this request buffer.
 
-A model-free Metal probe appended 12 BF16 slices to one 2,700-position
-tensor with eight KV heads of width 128 on MLX 0.32.5. After each trial,
+A Metal probe appended 12 BF16 slices to a standalone tensor with 2,700 positions
+and eight KV heads of width 128 on MLX 0.32.5. After each trial,
 MLX's allocator retained 22,167,556 bytes with concatenation and
 11,124,742 bytes with reservation. The median elapsed times were 4.55
 and 4.42 ms respectively across six trials per method, with overlapping
 ranges. Most updates still used a different buffer. The probe measures
-allocator retention in its own process and does not measure full-model
-decode throughput. [Raw probe samples](../evidence/mlx-decode-kv-append.csv)
+allocator retention in its own process. The decode benchmark above measures
+throughput with the full model. [Raw probe samples](../evidence/mlx-decode-kv-append.csv)
 
 ```sh
 cmake --build build-mlx --target edge_kv_cache_test --parallel 1
@@ -204,23 +214,24 @@ cmake --build build-mlx --target edge_kv_cache_test --parallel 1
 
 ### Short 3B decode at 2,700 prompt tokens
 
-A follow-up compared the parent (`1786e65`) and allocator change
-(`a6b6446`) in eight fresh processes on the same M3 Pro and 4-bit Llama
-3.2 3B checkpoint. Each process ran the same 1,164-token seed, then one
-2,700-token request capped at eight generated tokens. Two mirrored
-blocks covered cache-off and a verified 1,024-token cache hit. Both
-binaries used a test-only 64 MiB MLX allocator cache cap. All eight
+A later comparison ran the parent (`1786e65`) and allocator change
+(`a6b6446`) in eight fresh processes on the same M3 Pro and Llama
+3.2 3B checkpoint at 4 bits. Each process ran the same seed of 1,164 tokens,
+then one request with 2,700 prompt tokens and a cap of eight generated tokens.
+Two mirrored blocks covered cache disabled and a verified cache hit on
+1,024 tokens. Both binaries limited the MLX allocator cache to 64 MiB for
+this test. All eight
 measured outputs had identical token IDs.
 
 | Prefix reuse | Parent median | Reserved KV median | Paired changes |
 | --- | ---: | ---: | --- |
 | Off | 29.63 tok/s | 32.30 tok/s | +0.5%, +16.5% |
-| On | 31.07 tok/s | 30.81 tok/s | −35.5%, +36.0% |
+| On | 31.07 tok/s | 30.81 tok/s | down 35.5%, up 36.0% |
 
-The seven measured decode intervals per process include any first-append
-reservation. Two samples per setting give a small observation for this
-short workload. The cache-hit pairs moved in opposite directions.
-[Raw follow-up samples](../evidence/mlx-decode-kv-2700-ab.csv)
+The seven measured decode intervals per process include any reservation
+on the first append. Each setting has two samples for this short workload.
+The pairs with a cache hit moved in opposite directions.
+[Raw samples from the later run](../evidence/mlx-decode-kv-2700-ab.csv)
 
 ## Tests
 
@@ -236,18 +247,18 @@ ctest --test-dir build --output-on-failure
 
 ### Metal tests
 
-An MLX build also tests a deterministic, generated Qwen2-style checkpoint on
+An MLX build also tests a deterministic checkpoint generated with the Qwen2 architecture on
 Metal. The test checks dense attention, output token limits, EOS and context
-handling, and invalid checkpoint files. For the cached 4-bit Llama 3.2 3B
-integration test, configure `build-mlx` with
+handling, and invalid checkpoint files. For the cached Llama 3.2 3B at 4 bits,
+configure `build-mlx` with
 `-DEDGE_TEST_MODEL=/path/to/Llama-3.2-3B-Instruct-4bit`.
 Run `ctest --test-dir build-mlx --output-on-failure` to include the real
 checkpoint. A local server supplies the HTTP 503 responses. The prefix test
-checks exact token parity against ordinary prefill, including multi-token
-decode, prefix replacement, and an intervening short request. The dense
+checks exact token parity against ordinary prefill, including decode across
+multiple tokens, prefix replacement, and an intervening short request. The dense
 fixture covers immediate EOS, EOS after multiple tokens, and token limits.
 Set `-DEDGE_TEST_LONG_DECODE=ON` with the Llama checkpoint and `jq` to run
-the long-prompt parity check in CTest.
+the parity check for long prompts in CTest.
 
 ### Coverage
 
