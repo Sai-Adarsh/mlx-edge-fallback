@@ -18,6 +18,6 @@ cmake --build build
 
 - [Set up MLX and a local model](docs/reference.md#run-a-local-3b-model)
 - [Cloud outage behavior](docs/reference.md#back-off-during-a-cloud-outage)
-- [Prompt-prefix reuse and its benchmark](docs/reference.md#reuse-the-start-of-a-prompt)
-- [First-token and decode benchmarks](docs/reference.md#measure-first-token-and-decode-timing)
+- [Reuse prompt prefixes](docs/reference.md#reuse-the-start-of-a-prompt)
+- [Measure time to first token and decode rate](docs/reference.md#measure-first-token-and-decode-timing)
 - [Tests and coverage](docs/reference.md#tests)
